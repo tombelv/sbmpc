@@ -30,19 +30,26 @@ If the application already reads the file, use
 | `solver` | `"mppi"` | `"mppi"` or `"cem"` |
 | `num_samples` | `1000` | $N\ge 2$ per iteration, including one nominal sequence. |
 | `num_iterations` | `1` | Optimization iterations per solve. |
-| `num_control_points` | Omitted | $M$ spline knots, $2\le M\le H$. Omit for independent time steps. |
+| `num_control_points` | Omitted | $K$ Hermite knots, $2\le K\le H$. Omit or set $K=H$ for independent time steps. |
+| `spline_slope_scale` | `1.0` | Ratio of tangent to value standard deviations at each knot. Zero sets all perturbation slopes to zero. |
 | `initial_guess` | Zeros | One command repeated across the horizon at reset. |
 | `seed` | `420` | Random seed. Calling `reset()` restarts the random number generator. |
 
-### Spline interpolation
+### Cubic Hermite splines
 
-The [sampler](../sbmpc/sampler/gaussian.py) fits a natural cubic spline to
-the noise at the knots. It then adds the interpolated noise to the nominal
-input sequence and clips the result. This lets us shift the full solution
-between MPC updates without fitting a spline to it.
+The [sampler](../sbmpc/sampler/gaussian.py) draws an independent value and
+slope for each input at each knot. It adds the cubic Hermite perturbation
+to the full, shifted input sequence. The nominal sample keeps that sequence
+exactly.
 
-Two knots give linear interpolation. To sample independently at each
-time step, omit `num_control_points` or set it equal to `horizon`.
+The knots lie on the nearest control steps to an evenly spaced grid.
+For a knot interval $\Delta t$, the tangent is $\Delta t$ times the slope.
+At a sampled command $u_k$, its magnitude is limited to
+$2\min(u_{\max}-u_k, u_k-u_{\min})$ per input
+([Eq. 5](https://arxiv.org/pdf/2511.19204#page=3)).
+At knots with unequal intervals, the [basis](../sbmpc/sampler/interpolation.py)
+uses the longer interval on both sides. The controller clips the resulting
+commands at every step.
 
 ## MPPI parameters
 
@@ -51,8 +58,8 @@ time step, omit `num_control_points` or set it equal to `horizon`.
 | `temperature` | `1.0` | Finite, positive cost scale $\lambda$. |
 | `use_gains` | `false` | Compute the [feedback gain](rollouts.md#feedback-gains) for the first input. |
 | `antithetic` | `0.0` | Fraction of paired perturbations, $0\le p\le1$. |
-| `horizon_annealing` | `0.0` | Relative reduction in `std_dev` at the first knot, $0\le a<1$. |
-| `iteration_annealing` | `0.0` | Relative reduction in `std_dev` on the last iteration, $0\le b<1$. |
+| `horizon_annealing` | `0.0` | $\beta_2$ controls the increase in noise along the horizon. |
+| `iteration_annealing` | `0.0` | $\beta_1$ controls the decrease in noise across iterations of one solve. |
 
 ### MPPI weights
 
@@ -74,24 +81,27 @@ both signs. Clipping can break the symmetry.
 For example, `num_samples = 128` and `antithetic = 1.0` leave room for
 63 pairs and one unpaired sample in addition to the nominal sequence.
 
-### Linear annealing
+### Exponential annealing
 
-The two coefficients act on `std_dev` before interpolation.
-For $M$ knots and $I$ iterations, the standard deviation at knot $k$
-and iteration $j$ (both starting at zero) is
+Zero disables the corresponding term. Smaller positive values of $\beta$
+give stronger attenuation. With one iteration, `iteration_annealing` has
+no effect.
+
+[Equation 8](https://arxiv.org/pdf/2511.19204#page=3) gives the covariance.
+For $K$ knots and $I$ iterations, the sampler scales `std_dev` by the square
+root of that factor,
 
 $$
-\sigma_{k,j}=\sigma
-\left(1-a+a\frac{k}{M-1}\right)
-\left(1-b\frac{j}{I-1}\right).
+\sigma_{k,j} = \sigma \exp\left(
+-\frac{K-k}{2\beta_2 K} - \frac{j}{2\beta_1 I}
+\right),
+\qquad k=0,\ldots,K-1,\quad j=0,\ldots,I-1.
 $$
 
-Without interpolation, $M=H$. A single knot or a single iteration gives
-a factor of 1 in the corresponding term. The iteration index resets at
-each MPC update.
-
-The two factors are available separately as `sbmpc.horizon_annealing(M, a)`
-and `sbmpc.iteration_annealing(I, b)`.
+Both values and tangents use this schedule. Without interpolation, $K=H$.
+The last knot still has a factor of $\exp(-1/(2\beta_2 K))$ when horizon
+annealing is enabled. To inspect the factors, call
+`sbmpc.horizon_annealing(K, beta_2)` and `sbmpc.iteration_annealing(I, beta_1)`.
 
 ## Cross-entropy method
 

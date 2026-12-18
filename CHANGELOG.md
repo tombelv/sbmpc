@@ -1,5 +1,13 @@
 # Release notes
 
+## Unreleased
+
+- `horizon_annealing` and `iteration_annealing` take the exponential
+  decay parameters $\beta_2$ and $\beta_1$ from
+  [Eq. 8](https://arxiv.org/pdf/2511.19204#page=3). Zero disables each term.
+- MPPI and CEM sample cubic Hermite perturbations. `spline_slope_scale`
+  sets the tangent noise relative to the knot value noise.
+
 ## 0.2.0 — 2026-12-18
 
 - `MPCController` supports MPPI, Feedback-MPPI and CEM. Configure the

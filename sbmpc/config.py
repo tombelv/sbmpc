@@ -10,9 +10,14 @@ from typing import Any, Self
 import numpy as np
 
 
-def _unit_interval(name: str, value: object) -> float:
-    if not isinstance(value, Real) or not 0 <= float(value) <= 1:
-        raise ValueError(f"{name} must be between 0 and 1")
+def _nonnegative(name: str, value: object) -> float:
+    if (
+        isinstance(value, bool)
+        or not isinstance(value, Real)
+        or not np.isfinite(float(value))
+        or value < 0
+    ):
+        raise ValueError(f"{name} must be finite and nonnegative")
     return float(value)
 
 
@@ -33,6 +38,7 @@ class ControllerConfig:
     antithetic: float = 0.0
     horizon_annealing: float = 0.0
     iteration_annealing: float = 0.0
+    spline_slope_scale: float = 1.0
 
     def __post_init__(self) -> None:
         for key in (
@@ -50,15 +56,17 @@ class ControllerConfig:
                 raise ValueError(f"Invalid {key}: {value}")
         if type(self.use_gains) is not bool:
             raise ValueError("use_gains must be a boolean")
-        for key in ("antithetic", "horizon_annealing", "iteration_annealing"):
-            object.__setattr__(self, key, _unit_interval(key, getattr(self, key)))
-        if self.horizon > 1 and self.horizon_annealing == 1:
+        if not isinstance(self.antithetic, Real) or not 0 <= self.antithetic <= 1:
+            raise ValueError("antithetic must be between 0 and 1")
+        for key in ("horizon_annealing", "iteration_annealing", "spline_slope_scale"):
+            object.__setattr__(self, key, _nonnegative(key, getattr(self, key)))
+        # The smallest scale occurs at the first knot of the last iteration.
+        decay = 0.5 / self.horizon_annealing if self.horizon_annealing else 0.0
+        if self.iteration_annealing:
+            decay += (1 - 1 / self.num_iterations) * 0.5 / self.iteration_annealing
+        if decay > -np.log(np.finfo(np.float32).tiny):
             raise ValueError(
-                "horizon_annealing must be below 1 to perturb the first command"
-            )
-        if self.num_iterations > 1 and self.iteration_annealing == 1:
-            raise ValueError(
-                "iteration_annealing must be below 1 to perturb the final iteration"
+                "Annealing would reduce the noise scale to zero in float32"
             )
         if self.num_samples < 2:
             raise ValueError("Need at least two samples including the nominal plan")

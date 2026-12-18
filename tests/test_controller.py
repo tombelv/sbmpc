@@ -33,21 +33,28 @@ def controller(**options):
     )
 
 
-@pytest.mark.parametrize("strength", [0.1, 0.6, 1.0])
-def test_linear_annealing(strength):
-    expected = np.linspace(1.0, 1.0 - strength, 4)
+@pytest.mark.parametrize("beta", [0.1, 0.6, 1.0, 2.5])
+def test_exponential_annealing(beta):
+    # Equation (8) specifies variance. The sampler returns standard deviation.
     np.testing.assert_allclose(
-        horizon_annealing(4, strength), expected[::-1], rtol=1e-6
+        horizon_annealing(4, beta) ** 2,
+        np.exp(-np.arange(4, 0, -1) / (4 * beta)),
+        rtol=1e-6,
     )
-    np.testing.assert_allclose(iteration_annealing(4, strength), expected, rtol=1e-6)
+    np.testing.assert_allclose(
+        iteration_annealing(3, beta) ** 2, np.exp(-np.arange(3) / (3 * beta)), rtol=1e-6
+    )
+    np.testing.assert_allclose(
+        horizon_annealing(1, beta), [np.exp(-0.5 / beta)], rtol=1e-6
+    )
+    np.testing.assert_array_equal(iteration_annealing(1, beta), [1.0])
     for schedule in (horizon_annealing, iteration_annealing):
-        np.testing.assert_array_equal(schedule(1, strength), [1.0])
         np.testing.assert_array_equal(schedule(4, 0), np.ones(4))
         with pytest.raises(ValueError):
-            schedule(0, strength)
+            schedule(0, beta)
 
 
-@pytest.mark.parametrize("value", [-0.1, 1.1, np.inf, np.nan, "linear"])
+@pytest.mark.parametrize("value", [-0.1, True, np.inf, np.nan, "linear"])
 @pytest.mark.parametrize("schedule", [horizon_annealing, iteration_annealing])
 def test_invalid_annealing(schedule, value):
     with pytest.raises(ValueError, match=schedule.__name__):
@@ -97,15 +104,88 @@ def test_paired_annealed_perturbations(n, fraction, pairs, knots):
     np.testing.assert_array_equal(samples[0], mean)
     assert sampler.shape[0] == n - 1 - pairs
     if pairs:
-        np.testing.assert_array_equal(samples[1 : pairs + 1], -samples[-pairs:])
+        positive, negative = samples[1 : pairs + 1], samples[-pairs:]
+        if knots:
+            # Batched matrix products can round the interior points differently.
+            np.testing.assert_array_equal(positive[:, [0, -1]], -negative[:, [0, -1]])
+            np.testing.assert_allclose(positive, -negative, rtol=1e-6, atol=1e-8)
+        else:
+            np.testing.assert_array_equal(positive, -negative)
 
-    # Scale the independent draws, then interpolate the two endpoints.
     k = knots or config.horizon
-    scale = 0.3 * np.linspace(0.75, 1.0, k) * 0.5
-    expected = np.asarray(jax.random.normal(key, sampler.shape)) * scale[:, None]
+    scale = 0.3 * np.exp(-np.arange(k, 0, -1) / (2 * 0.25 * k) - 2 / (2 * 0.5 * 3))
+    draws = sampler.shape[0]
+    raw = np.asarray(jax.random.normal(key, (draws, 2 * k if knots else k, 1)))
+    expected = raw[:, :k] * scale[:, None]
+    actual = samples[1 : 1 + draws]
     if knots:
-        expected = np.linspace(expected[:, 0], expected[:, -1], 6, axis=1)
-    np.testing.assert_allclose(samples[1 : 1 + len(expected)], expected, atol=1e-7)
+        actual = actual[:, [0, -1]]
+    np.testing.assert_allclose(actual, expected, atol=1e-7)
+
+
+@pytest.mark.parametrize("slope_scale", [0.0, 1.5])
+@pytest.mark.parametrize("bound", [0.4, np.inf])
+def test_hermite_values_and_tangents(slope_scale, bound):
+    cfg = ControllerConfig(
+        9,
+        [0.5],
+        num_samples=17,
+        num_control_points=2,
+        spline_slope_scale=slope_scale,
+        horizon_annealing=1,
+    )
+    key = jax.random.key(42)
+    mean = jnp.full((9, 1), 0.1)
+    samples = GaussianSampler(cfg).sample(
+        key, mean, jnp.array(cfg.std_dev), -bound, bound
+    )
+    z = np.asarray(jax.random.normal(key, (16, 4, 1)))[:, :, 0]
+    std = 0.5 * np.exp([-0.5, -0.25])
+    q = np.clip(0.1 + z[:, :2] * std, -bound, bound)
+    limit = 2 * (bound - np.abs(q))
+    m = np.clip(z[:, 2:] * std * slope_scale, -limit, limit)
+    t = np.linspace(0, 1, 9)
+    expected = (
+        (2 * t**3 - 3 * t**2 + 1) * q[:, :1]
+        + (t**3 - 2 * t**2 + t) * m[:, :1]
+        + (-2 * t**3 + 3 * t**2) * q[:, 1:]
+        + (t**3 - t**2) * m[:, 1:]
+    )
+    np.testing.assert_allclose(samples[1:, :, 0], expected, atol=2e-7)
+
+
+def test_uneven_intervals_share_one_knot_derivative():
+    # The middle knot is four steps from the left and three from the right.
+    sampler = GaussianSampler(ControllerConfig(8, [1.0], num_control_points=3))
+    np.testing.assert_array_equal(sampler.grid, [0, 4, 7])
+    # A tangent of 4 at that knot gives a derivative of 1 per step on both sides.
+    perturbation = sampler.basis @ jnp.array([0, 0, 0, 0, 4, 0])
+    t = np.arange(4) / 4
+    s = np.arange(4) / 3
+    expected = np.r_[4 * (t**3 - t**2), 3 * (s**3 - 2 * s**2 + s)]
+    np.testing.assert_allclose(perturbation, expected, atol=1e-7)
+
+
+def test_spline_preserves_shifted_plan_and_inactive_input():
+    cfg = ControllerConfig(
+        8, [0.0, 0.5], num_samples=3, num_control_points=3, antithetic=1
+    )
+    mean = jnp.sin(jnp.arange(16, dtype=jnp.float32)).reshape(8, 2)
+    samples = GaussianSampler(cfg).sample(
+        jax.random.key(3), mean, jnp.array(cfg.std_dev), -5, 5
+    )
+    np.testing.assert_array_equal(samples[0], mean)
+    np.testing.assert_array_equal(
+        samples[:, :, 0], jnp.broadcast_to(mean[:, 0], (3, 8))
+    )
+    np.testing.assert_allclose(samples[1] + samples[2], 2 * mean, atol=2e-7)
+
+
+def test_full_grid_disables_interpolation():
+    full = controller(num_control_points=8, spline_slope_scale=2)
+    np.testing.assert_array_equal(
+        full.solve([0.0], [0.5]).controls, controller().solve([0.0], [0.5]).controls
+    )
 
 
 def test_single_iteration_default_ignores_iteration_annealing():
@@ -121,7 +201,7 @@ def test_iteration_annealing_restarts_and_scales_final_feedback():
     multi = controller(num_iterations=3, iteration_annealing=0.5, use_gains=True)
     singles = [
         controller(std_dev=[std], use_gains=i == 2)
-        for i, std in enumerate([1.0, 0.75, 0.5])
+        for i, std in enumerate(np.exp(-np.arange(3) / 3))
     ]
     state = multi.state
     for x in (0.0, 0.1):
@@ -280,16 +360,18 @@ def test_large_sample_feedback_matches_float64_reduction():
     np.testing.assert_allclose(gain[0], expected, atol=5e-5)
 
 
-@pytest.mark.parametrize("use_gains", [True, False])
-def test_annealing_cannot_freeze_active_updates(use_gains):
-    with pytest.raises(ValueError, match="horizon_annealing"):
-        controller(use_gains=use_gains, horizon_annealing=1)
-    with pytest.raises(ValueError, match="iteration_annealing"):
-        controller(use_gains=use_gains, num_iterations=2, iteration_annealing=1)
-    # A single step or iteration has no reduction, even at full strength.
-    controller(
-        horizon=1, use_gains=use_gains, horizon_annealing=1, iteration_annealing=1
-    )
+def test_annealing_cannot_freeze_active_updates():
+    with pytest.raises(ValueError, match="float32"):
+        controller(horizon_annealing=0.005)
+    with pytest.raises(ValueError, match="float32"):
+        controller(num_iterations=2, iteration_annealing=0.005, horizon_annealing=0.01)
+    controller(num_iterations=1, iteration_annealing=0.001)
+
+
+@pytest.mark.parametrize("scale", [-1, np.inf, np.nan, True])
+def test_invalid_spline_slope_scale(scale):
+    with pytest.raises(ValueError, match="spline_slope_scale"):
+        controller(spline_slope_scale=scale)
 
 
 def test_single_elite_keeps_exploring():
