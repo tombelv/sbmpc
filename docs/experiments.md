@@ -1,7 +1,5 @@
 # Quadrotor benchmark and development
 
-[Quick start](../README.md) · [Controller settings](controller.md) · [Release notes](../CHANGELOG.md)
-
 ## Measure controller solve time
 
 ```bash
@@ -9,16 +7,17 @@ pixi run benchmark --output timings.csv
 pixi run -e cuda benchmark benchmarks/quadrotor.toml
 ```
 
-The [benchmark](../benchmarks/quadrotor.py) times `controller.update`
-through `jax.block_until_ready`. It holds the Crazyflie state and target
-fixed. Both controllers start from hover with the same seed, maintain
-separate warm starts and alternate execution order.
+We keep the Crazyflie state and reference fixed throughout the
+[benchmark](../benchmarks/quadrotor.py). MPPI and Feedback-MPPI start
+from the same hover command and random seed. Each controller uses its
+own solution to warm start the next update. We alternate which runs first.
 
 The [preset](../benchmarks/quadrotor.toml) uses 1,000 samples, 25 intervals
 of 20 ms and five spline knots. The CSV contains 100 pairs of timings
 (`mppi_ms`, `feedback_mppi_ms`) after five warm-up updates per controller.
-Timing includes prediction and any gain computation. It excludes
-compilation, MuJoCo simulation and rendering.
+We time `controller.update` until `jax.block_until_ready` returns.
+This includes the rollouts and feedback computation. Compilation happens
+during warm-up. The benchmark runs entirely in JAX.
 
 ## CUDA setup and troubleshooting
 
@@ -34,8 +33,7 @@ pixi run -e cuda python -c "import jax; d = jax.devices()[0]; print(d.platform, 
 
 If JAX reports `cpu`, verify the `-e cuda` flag or select
 `.pixi/envs/cuda/bin/python` in the IDE. Check `CUDA_VISIBLE_DEVICES`
-and conflicting CUDA libraries on `LD_LIBRARY_PATH`. To surface
-initialization errors, run
+and conflicting CUDA libraries on `LD_LIBRARY_PATH`. To see why CUDA initialization failed, run
 
 ```bash
 JAX_PLATFORMS=cuda pixi run -e cuda python -c "import jax; print(jax.devices())"

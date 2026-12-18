@@ -1,40 +1,40 @@
-# Sampling-based model predictive control
+# Sampling-based MPC
 
-`sbmpc` is a JAX library for model predictive control (MPC). It implements
-model predictive path integral control (MPPI), [Feedback-MPPI](docs/references.md#citing-feedback-mppi)
-and the cross-entropy method (CEM).
+`sbmpc` implements MPPI and the cross-entropy method in JAX.
+With [Feedback-MPPI](https://arxiv.org/abs/2506.14855), the controller
+also returns the derivative of the first command with respect to the
+initial state. We use this gain to correct the command between MPC updates.
 
-## Quick start
+The [MuJoCo examples](https://github.com/tombelv/playground) live in
+the playground repository.
 
-Run from the repository root with [Pixi](https://pixi.sh/) and Git.
-**The default environment uses the CPU.** For GPU execution, select
-`-e cuda` on both `install` and `run`.
+## Installation
 
-### NVIDIA GPU on Linux x86-64
+From the `sbmpc` directory, use [Pixi](https://pixi.sh/) to install the
+dependencies and run the [quadrotor benchmark](docs/experiments.md).
 
-```bash
-nvidia-smi
-pixi install -e cuda
-pixi run -e cuda python -c "import jax; d = jax.devices()[0]; print(d.platform, d.device_kind)"
-pixi run -e cuda benchmark
-```
-
-Expect `gpu` and the NVIDIA device name. See [CUDA troubleshooting](docs/experiments.md#cuda-setup-and-troubleshooting).
-
-### CPU on Linux x86-64 or Apple silicon
+### CPU (Linux x86-64 or Apple silicon)
 
 ```bash
 pixi install
 pixi run benchmark
 ```
 
-The benchmark reports the median and 95th percentile solve times for MPPI
-and Feedback-MPPI. Append `--output timings.csv` to save the measurements.
+### CUDA (Linux x86-64)
 
-## Solve a tracking problem
+```bash
+pixi install -e cuda
+pixi run -e cuda benchmark
+```
 
-Save the example as `track.py`. Run `pixi run python track.py` on the CPU
-or `pixi run -e cuda python track.py` on the GPU.
+The benchmark prints the JAX device on the first line. If you see a CPU,
+check that you included `-e cuda` in the run command as well as the
+install command. See [CUDA setup](docs/experiments.md#cuda-setup-and-troubleshooting).
+
+## Feedback-MPPI example
+
+For a single integrator, we command velocity every 50 ms. The target
+position is 1 m and the speed limit is 2 m/s.
 
 ```python
 from sbmpc import ControllerConfig, JaxRollout, MPCController
@@ -52,31 +52,24 @@ objective = QuadraticObjective(
     ],
     terminal=QuadraticCost(lambda x, ref: x - ref, weight=20.0),
 )
+
 config = ControllerConfig(horizon=25, std_dev=[0.5], temperature=0.5, use_gains=True)
 rollout = JaxRollout(step, objective, dt=0.05)
 controller = MPCController(config, rollout, input_bounds=(-2.0, 2.0))
 
-state = [0.0]
-reference = [1.0]
-solution = controller.solve(state, reference)
-print(solution.controls[0], solution.gains)
+solution = controller.solve(state=[0.0], reference=[1.0])
+u = solution.controls[0]
+K = solution.gains
+print(u, K)
 ```
 
-## Robot examples
-
-The [playground repository](https://github.com/tombelv/playground) contains
-[MuJoCo tasks](https://github.com/tombelv/playground/blob/main/docs/tasks.md)
-for the Franka Panda, Crazyflie, HalfCheetah and a unicycle.
-From the `playground` directory, run
-
-```bash
-pixi run mppi franka --steps 200
-```
+Save this as `track.py` and run `pixi run python track.py` or
+`pixi run -e cuda python track.py`.
 
 ## Documentation
 
-- [Controller settings](docs/controller.md) — sampling, solver parameters, warm starts and diagnostics
-- [Models, costs and feedback](docs/rollouts.md) — discrete dynamics, objectives and custom rollouts
-- [Quadrotor benchmark and development](docs/experiments.md) — timing, tests and packaging
-- [Contributors and publications](docs/references.md) — research papers and BibTeX
-- [Release notes](CHANGELOG.md) — public API and compatibility policy
+- [Controller parameters and solver diagnostics](docs/controller.md)
+- [Dynamics, costs and feedback gains](docs/rollouts.md)
+- [Benchmark, tests and packaging](docs/experiments.md)
+- [Contributors and publications](docs/references.md)
+- [Release notes](CHANGELOG.md)

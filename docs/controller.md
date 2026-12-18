@@ -1,11 +1,8 @@
 # Controller settings
 
-[Quick start](../README.md) · [Models and feedback](rollouts.md) · [Benchmark](experiments.md)
-
-## Load a configuration
-
-[`ControllerConfig`](../sbmpc/config.py) accepts the same fields in Python
-and in a TOML `[controller]` table.
+The `[controller]` table takes the same arguments as
+[`ControllerConfig`](../sbmpc/config.py). The settings below reproduce
+the [Feedback-MPPI example](../README.md#feedback-mppi-example).
 
 ```toml
 [controller]
@@ -21,43 +18,47 @@ from sbmpc import ControllerConfig
 config = ControllerConfig.from_toml("controller.toml")
 ```
 
-For parsed TOML, pass the inner table to `ControllerConfig.from_mapping(spec["controller"])`.
+If the application already reads the file, use
+`ControllerConfig.from_mapping(spec["controller"])`.
 
 ## Shared parameters
 
-| Field | Default | Convention |
+| Parameter | Default | Description |
 | --- | --- | --- |
 | `horizon` | Required | $H$ control intervals. The reference window has $H+1$ rows. |
-| `std_dev` | Required | One finite, nonnegative standard deviation per input, in command units. |
+| `std_dev` | Required | Noise standard deviation in the units of each input. Zero disables noise on that input. |
 | `solver` | `"mppi"` | `"mppi"` or `"cem"` |
 | `num_samples` | `1000` | $N\ge 2$ per iteration, including one nominal sequence. |
 | `num_iterations` | `1` | Optimization iterations per solve. |
 | `num_control_points` | Omitted | $M$ spline knots, $2\le M\le H$. Omit for independent time steps. |
 | `initial_guess` | Zeros | One command repeated across the horizon at reset. |
-| `seed` | `420` | Nonnegative integer. `reset()` restarts the random stream. |
+| `seed` | `420` | Random seed. Calling `reset()` restarts the random number generator. |
 
 ### Spline interpolation
 
-The [sampler](../sbmpc/sampler/gaussian.py) interpolates **perturbations**
-with a natural cubic spline, adds them to the full nominal plan and clips
-each input. The shifted plan need not lie on the spline. Two knots give
-linear interpolation. Omit `num_control_points` or set it to `horizon`
-to disable interpolation.
+The [sampler](../sbmpc/sampler/gaussian.py) fits a natural cubic spline to
+the noise at the knots. It then adds the interpolated noise to the nominal
+input sequence and clips the result. This lets us shift the full solution
+between MPC updates without fitting a spline to it.
+
+Two knots give linear interpolation. To sample independently at each
+time step, omit `num_control_points` or set it equal to `horizon`.
 
 ## MPPI parameters
 
-| Field | Default | Convention |
+| Parameter | Default | Description |
 | --- | --- | --- |
 | `temperature` | `1.0` | Finite, positive cost scale $\lambda$. |
-| `use_gains` | `false` | Compute the [first-command gain](rollouts.md#feedback-gains) on the final iteration. |
-| `antithetic` | `0.0` | Fraction of perturbations to pair, $0\le p\le1$. |
-| `horizon_annealing` | `0.0` | Fractional noise reduction at the first knot, $0\le a<1$. |
-| `iteration_annealing` | `0.0` | Fractional noise reduction on the final iteration, $0\le b<1$. |
+| `use_gains` | `false` | Compute the [feedback gain](rollouts.md#feedback-gains) for the first input. |
+| `antithetic` | `0.0` | Fraction of paired perturbations, $0\le p\le1$. |
+| `horizon_annealing` | `0.0` | Relative reduction in `std_dev` at the first knot, $0\le a<1$. |
+| `iteration_annealing` | `0.0` | Relative reduction in `std_dev` on the last iteration, $0\le b<1$. |
 
 ### MPPI weights
 
-The [MPPI update](../sbmpc/solvers/mppi.py) uses the bounded sequences
-$U_i$ and [time-scaled costs](rollouts.md#constraints-and-time-scaling) $J_i$.
+In the [MPPI update](../sbmpc/solvers/mppi.py), $U_i$ is the input
+sequence after clipping and $J_i$ is the cost returned by the rollout.
+For `JaxRollout`, $J_i$ [includes the sampling period](rollouts.md#constraints-and-time-scaling).
 
 $$
 w_i = \frac{\exp(-J_i/\lambda)}{\sum_j \exp(-J_j/\lambda)},
@@ -66,15 +67,18 @@ $$
 
 ### Antithetic sampling
 
-The sampler forms $\lfloor p(N-1)/2\rfloor$ pairs with opposite
-perturbations before clipping. At $N=128$ and $p=1$, the batch contains
-63 pairs, one independent perturbation and the nominal plan.
-Input saturation can break pair symmetry.
+One of the $N$ samples is always the nominal sequence. The sampler
+draws $\lfloor p(N-1)/2\rfloor$ perturbations and includes each with
+both signs. Clipping can break the symmetry.
+
+For example, `num_samples = 128` and `antithetic = 1.0` leave room for
+63 pairs and one unpaired sample in addition to the nominal sequence.
 
 ### Linear annealing
 
-The sampler scales `std_dev` before interpolation. With $M$ knots and
-$I$ iterations, knot $k$ and iteration $j$ are indexed from zero.
+The two coefficients act on `std_dev` before interpolation.
+For $M$ knots and $I$ iterations, the standard deviation at knot $k$
+and iteration $j$ (both starting at zero) is
 
 $$
 \sigma_{k,j}=\sigma
@@ -82,19 +86,24 @@ $$
 \left(1-b\frac{j}{I-1}\right).
 $$
 
-Without interpolation, $M=H$. For a single knot the first factor is 1.
-For a single iteration the second is 1. Each solve restarts the schedule.
-`sbmpc.horizon_annealing(M, a)` and `sbmpc.iteration_annealing(I, b)`
-return the multipliers.
+Without interpolation, $M=H$. A single knot or a single iteration gives
+a factor of 1 in the corresponding term. The iteration index resets at
+each MPC update.
+
+The two factors are available separately as `sbmpc.horizon_annealing(M, a)`
+and `sbmpc.iteration_annealing(I, b)`.
 
 ## Cross-entropy method
 
 With `solver = "cem"`, set `num_elites` between 1 and $N-1$. The
-[CEM update](../sbmpc/solvers/cem.py) fits the mean over the full control
-sequence and the standard deviations at the sampling knots. One finite
-elite updates the mean and preserves the current spread. Each solve starts
-with `std_dev`. CEM ignores `temperature` and requires gains, pairing and
-annealing to be disabled.
+[CEM solver](../sbmpc/solvers/cem.py) updates the mean at every time step
+and estimates the standard deviation at the knots. If only one elite has
+a finite cost, its input sequence becomes the mean and the standard
+deviation stays unchanged.
+
+Only the mean carries over to the next MPC update. The standard deviation
+starts from `std_dev` each time. CEM ignores `temperature`. Feedback,
+antithetic sampling and annealing are specific to MPPI.
 
 ## Solve and reset
 
@@ -103,25 +112,31 @@ scalar or per-input bounds. The default is unbounded.
 `solve(state, reference)` casts both inputs to `float32` and broadcasts a
 constant reference vector to $H+1$ rows.
 
-| Result | Shape | Convention |
+| Result | Shape | Contents |
 | --- | --- | --- |
-| `solution.controls` | `(H, nu)` | Bounded plan, first command at index 0 |
-| `solution.gains` | `(nu, nx)` or `None` | First-command gain |
+| `solution.controls` | `(H, nu)` | Input sequence after the final update |
+| `solution.gains` | `(nu, nx)` or `None` | Feedback gain for `controls[0]` |
 | `solution.costs` | `(N,)` | Sample costs from the last iteration |
 
-`solve` shifts the warm start by one interval and repeats the last command.
-Use `shift_guess=False` to retain the full plan. `reset(guess)` accepts
-one command or a full plan. `reset()` uses `initial_guess`.
+By default, the controller shifts the solution by one step and repeats
+the last input to initialize the next solve.
+Pass `shift_guess=False` when solving again at the same time step.
+`reset()` restores `initial_guess`. To supply a different guess, pass
+one input vector or a full sequence to `reset(guess)`.
 
-For explicit solver state, call the compiled
-`next_state, solution = controller.update(controller.state, x, references)`
-with `float32` arrays and the full reference window. This leaves
-`controller.state` unchanged.
+If you manage the solver state yourself, call the compiled update directly.
+
+```python
+next_state, solution = controller.update(controller.state, x, references)
+```
+
+This leaves `controller.state` unchanged. Both arrays must be `float32`
+and `references` must contain all $H+1$ rows.
 
 ## Solver diagnostics
 
-With the [tracking example](../README.md#solve-a-tracking-problem), request
-statistics for the last iteration with `controller.diagnostics(solution)`.
+`controller.diagnostics(solution)` uses the sample costs from the last
+iteration. Calling `solve` alone skips this computation.
 
 | Field | Meaning |
 | --- | --- |
@@ -130,6 +145,7 @@ statistics for the last iteration with `controller.diagnostics(solution)`.
 | `effective_sample_size` | $1/\sum_i w_i^2$ for MPPI, number of valid elites for CEM |
 | `max_weight` | Largest normalized weight |
 
-Both solvers exclude nonfinite costs. If every sample fails, the solver
-retains the plan from the start of that iteration and returns zero gains
-when enabled. `best_cost` is $+\infty$ and all other statistics are zero.
+Both solvers discard samples with nonfinite costs. If all samples fail,
+the input sequence stays unchanged for that iteration and the feedback
+gain is zero when requested. In this case `best_cost` is $+\infty$ and
+the other statistics are zero.

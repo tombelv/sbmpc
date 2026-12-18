@@ -1,7 +1,5 @@
 # Contributors and publications
 
-[Quick start](../README.md)
-
 ## Contributors
 
 - Tommaso Belvedere, CNRS (core developer, project lead)
