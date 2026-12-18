@@ -9,22 +9,14 @@ authors = [
 ]
 dynamic = ["version"]
 description = "A package to do sampling based trajectory control for robotic applications."
-dependencies = [
-    "numpy",
-    "matplotlib",
-    "jax>=0.8.0",
-    "control",
-    "mujoco-mjx",
-    "interpax",
-    "equinox>=0.13.4"
-    ]
+dependencies = ["numpy", "scipy", "jax>=0.8.0"]
 readme = "README.md"
-requires-python = "<3.13"
+requires-python = ">=3.11"
 classifiers = [
     "Programming Language :: Python :: 3",
     "Operating System :: OS Independent",
 ]
-license = "MIT"
+license = "BSD-3-Clause"
 license-files = ["LICEN[CS]E*"]
 
 [project.urls]
@@ -51,13 +43,21 @@ version_scheme = "no-guess-dev"
 channels = ["conda-forge", "nvidia"]
 platforms = ["linux-64", "osx-arm64"]
 
+[tool.pixi.dependencies]
+python = "3.12.*"
+
 [tool.pixi.tasks]
+test = "python -m pytest -q"
+feedback_lqr = "python -m tests.feedback_lqr"
+benchmark = "python -m benchmarks.quadrotor"
 build = "hatch build"
 
 [tool.pixi.pypi-dependencies]
 sbmpc = { path = ".", editable = true }
 hatch-vcs = "*"
 hatch = "*"
+pytest = "*"
+matplotlib = ">=3.10"
 
 # CUDA feature (Linux only)
 [tool.pixi.feature.cuda]

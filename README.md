@@ -1,76 +1,66 @@
 # Sampling-Based MPC
-A generic sampling-based MPC python library based on Jax.
 
-Implements the Feedback-MPPI method presented in the [related paper](https://arxiv.org/abs/2506.14855) to compute a first order approximation of the MPPI solution suitable for high-frequency state feedback corrections.
-```bibtex
-@article{belvedere2026feedbackmppi,
-      author={Belvedere, Tommaso and Ziegltrum, Michael and Turrisi, Giulio and Modugno, Valerio},
-      title={Feedback-MPPI: Fast Sampling-Based MPC via Rollout Differentiation – Adios low-level controllers},
-      journal={IEEE Robotics and Automation Letters},  
-      year={2026},
-      volume={11},
-      number={1},
-      pages={1-8},
-      keywords={Robots;Trajectory;Costs;Real-time systems;Quadrupedal robots;Optimal control;Computational modeling;Standards;Legged locomotion;System dynamics;Optimization and Optimal Control;Motion Control;Legged Robots;Model Predictive Control},
-      doi={10.1109/LRA.2025.3630871}
-    }
+`sbmpc` is a JAX library for model predictive control. It supports
+model predictive path integral control (MPPI), [Feedback-MPPI](https://arxiv.org/abs/2506.14855)
+and the cross-entropy method (CEM). Supply a discrete-time model, a cost
+function and input limits to compute a sequence of control commands.
+
+## Robot examples
+
+The [playground repository](https://github.com/tombelv/playground) contains
+MuJoCo examples for the Franka Panda, Crazyflie, HalfCheetah and a unicycle.
+To run the Franka reaching example from the `playground` directory, use
+
+```bash
+pixi run mppi franka --steps 200
 ```
 
-# Installation
-## Requirements
- - [pixi](https://pixi.sh/) - A fast package manager built on top of conda
+## Run the quadrotor benchmark
 
-## Instructions
+From the repository root, install the environment with [Pixi](https://pixi.sh/)
+and compare MPPI with Feedback-MPPI on the same tracking problem.
 
-### CPU-only installation (default)
-Install dependencies and activate the CPU-only environment:
 ```bash
 pixi install
-pixi shell
+pixi run benchmark
 ```
 
-### CUDA-enabled installation
-For GPU acceleration with CUDA support:
-```bash
-pixi install -e cuda
-pixi shell -e cuda
+The benchmark prints median and 95th percentile solve times. To save the
+individual measurements, run `pixi run benchmark --output timings.csv`.
+
+## Solve a tracking problem
+
+Save this example as `track.py` and run `pixi run python track.py`.
+The controller plans a motion toward a target 1 m away, with a speed
+limit of 2 m/s and a sampling period of 50 ms. The example prints the
+first velocity command and its feedback gain.
+
+```python
+from sbmpc import ControllerConfig, JaxRollout, MPCController
+from sbmpc import QuadraticCost, QuadraticObjective
+
+
+def step(x, u, dt):
+    return x + dt * u
+
+
+objective = QuadraticObjective(
+    running=[
+        QuadraticCost(lambda x, u, ref: x - ref),
+        QuadraticCost(lambda x, u, ref: u, weight=0.01),
+    ],
+    terminal=QuadraticCost(lambda x, ref: x - ref, weight=20.0),
+)
+config = ControllerConfig(horizon=25, std_dev=[0.5], temperature=0.5, use_gains=True)
+rollout = JaxRollout(step, objective, dt=0.05)
+controller = MPCController(config, rollout, input_bounds=(-2.0, 2.0))
+solution = controller.solve([0.0], [1.0])
+print(solution.controls[0], solution.gains)
 ```
 
+## Documentation
 
-### Running examples
-Run examples directly with pixi:
-```bash
-pixi run python examples/quadrotor.py
-```
-
-Or with the CUDA environment:
-```bash
-pixi run -e cuda python examples/quadrotor.py
-```
-
-Refer to the [Jax documentation](https://jax.readthedocs.io/) for more details on GPU acceleration.
-
-### Building the package
-To build the Python package:
-```bash
-pixi run build
-```
-
-Or with a specific environment:
-```bash
-pixi run -e cuda build
-```
-
-## Contributors
-
-- Tommaso Belvedere, CNRS (core developer, project lead)
-- Michael Ziegltrum, UCL (feature developer)
-- Chidinma Ezeji, UCL (feature developer)
-- Giulio Turrisi, IIT (project lead)
-- Valerio Modugno, UCL (core developer, project lead)
-
-
-## Related publications
-- T. Belvedere, M. Ziegltrum, G. Turrisi, and V. Modugno, “Feedback-MPPI: Fast Sampling-Based MPC via Rollout Differentiation – Adios Low-Level Controllers”, IEEE Robotics and Automation Letters, vol. 11, no. 1, pp. 1–8, 2026. DOI:10.1109/LRA.2025.3630871
-- O. Ezeji, M. Ziegltrum, G. Turrisi, T. Belvedere, and V. Modugno, “BC-MPPI: A Probabilistic Constraint Layer for Safe Model-Predictive Path-Integral Control”, Agents and Robots for Reliable Engineered Autonomy, Springer, pp. 131–143, 2025. DOI:10.1007/978-3-032-08049-3_8
-
+- [Controller settings](docs/controller.md) covers TOML, sampling, solver options and warm starts.
+- [Models, costs and feedback](docs/rollouts.md) explains how to predict robot motion and compute feedback gains.
+- [Quadrotor benchmark](docs/experiments.md) covers the timing setup and test commands.
+- [Contributors and publications](docs/references.md) includes the Feedback-MPPI citation.

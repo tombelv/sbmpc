@@ -167,3 +167,8 @@ cython_debug/
 
 version.txt
 .vscode/launch.json
+
+# Local benchmark runs
+/results/
+/feedback_lqr.npz
+/feedback_lqr.png

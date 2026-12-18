@@ -1,148 +1,111 @@
-"""
-Clean configuration module for SBMPC.
+"""Controller parameters shared by Python callers and TOML experiments."""
 
-This module provides dataclass-based configuration that separates:
-- Model configuration (state dimensions, actuator limits, dynamics)
-- Controller configuration (horizon, samples, gains, device/dtype)
-- Simulation configuration (time step, iterations, visualization)
-"""
-
+import tomllib
+from collections.abc import Mapping
 from dataclasses import dataclass, field
-from enum import Enum
-from typing import Optional, Callable
-import jax
-import jax.numpy as jnp
+from numbers import Real
+from pathlib import Path
+
 import numpy as np
 
-MODEL_PARAMETRIC_INTEGRATOR_TYPES = ["si_euler", "euler", "rk4", "custom_discrete"]
+
+def _unit_interval(name: str, value: Real) -> float:
+    if not isinstance(value, Real) or not 0 <= value <= 1:
+        raise ValueError(f"{name} must be between 0 and 1")
+    return float(value)
 
 
-class DynamicsModel(Enum):
-    """Type of dynamics model to use."""
-    CUSTOM = "custom"
-    MJX = "mjx"
-
-
-class Solver(Enum):
-    """Type of MPC solver."""
-    MPPI = "mppi"
-
-
-@dataclass
-class ModelConfig:
-    """Configuration for the model being controlled.
-
-    Attributes:
-        dynamics_model: Type of dynamics model to use
-        dynamics_fn: Custom dynamics function (required for CUSTOM model)
-        nq: Number of position coordinates
-        nv: Number of velocity coordinates
-        nu: Number of control inputs
-        input_min: Minimum control input limits (shape: nu,)
-        input_max: Maximum control input limits (shape: nu,)
-        q_init: Initial position configuration (shape: nq,)
-        scene_path: Optional path to MuJoCo scene XML file
-        mjx_kinematic: Whether to use kinematic mode for MJX
-        integrator_type: Integrator type for parametric models [si_euler, euler, rk4, custom_discrete]
-    """
-    dynamics_model: DynamicsModel
-    dynamics_fn: Optional[Callable] = None
-    nq: int = 0
-    nv: int = 0
-    nu: int = 0
-    np: int = 0
-    input_min: Optional[jnp.ndarray] = None
-    input_max: Optional[jnp.ndarray] = None
-    q_init: Optional[jnp.ndarray] = None
-    scene_path: Optional[str] = None
-    mjx_kinematic: bool = False
-    integrator_type: str = "si_euler"
-    
-    @property
-    def nx(self) -> int:
-        """Total state dimension."""
-        return self.nq + self.nv
-    
-    def __post_init__(self):
-        """Validate configuration."""
-        if self.dynamics_model == DynamicsModel.CUSTOM and self.dynamics_fn is None:
-            raise ValueError("dynamics_fn is required for CUSTOM dynamics model")
-        if self.dynamics_model == DynamicsModel.MJX and self.scene_path is None:
-            raise ValueError("scene_path is required for MJX dynamics model")
-        
-        # For CUSTOM models, validate dimensions and input bounds
-        if self.dynamics_model == DynamicsModel.CUSTOM:
-            if self.input_min is not None and len(self.input_min) != self.nu:
-                raise ValueError(f"input_min length {len(self.input_min)} != nu {self.nu}")
-            if self.input_max is not None and len(self.input_max) != self.nu:
-                raise ValueError(f"input_max length {len(self.input_max)} != nu {self.nu}")
-            if self.q_init is not None and len(self.q_init) != self.nq:
-                raise ValueError(f"q_init length {len(self.q_init)} != nq {self.nq}")
-
-
-@dataclass
+@dataclass(frozen=True)
 class ControllerConfig:
-    """Configuration for the MPC controller.
-
-    Attributes:
-        dt: Time step for control (seconds)
-        horizon: Planning horizon (number of steps)
-        num_samples: Number of trajectories to sample
-        lambda_: Temperature parameter for MPPI
-        std_dev: Standard deviation for sampling (shape: nu,)
-        initial_guess: Initial control guess (shape: nu,)
-        num_control_points: Number of spline control points (if using smoothing)
-        smoothing: Type of smoothing ("Spline" or None)
-        use_gains: Whether to compute feedback gains
-        use_sensitivity: Whether to use sensitivity information
-        solver_type: Type of solver to use
-        device: JAX device to use
-        dtype: Data type for computations
-    """
-    dt: float
     horizon: int
+    std_dev: tuple[float, ...]
     num_samples: int = 1000
-    lambda_inv: float = 1.0
-    std_dev: Optional[jnp.ndarray] = None
-    initial_guess: Optional[jnp.ndarray] = None
-    num_control_points: int = 0
-    smoothing: Optional[str] = None
+    solver: str = "mppi"
+    num_iterations: int = 1
+    temperature: float = 1.0
+    _inverse_temperature: float = field(init=False, repr=False, compare=False)
     use_gains: bool = False
-    use_sensitivity: bool = False
-    solver_type: Solver = Solver.MPPI
-    device: jax.Device = field(default_factory=lambda: jax.devices()[0])
-    dtype: type = jnp.float32
-    
+    num_control_points: int | None = None
+    initial_guess: tuple[float, ...] | None = None
+    num_elites: int | None = None
+    seed: int = 420
+    antithetic: float = 0.0
+    horizon_annealing: float = 0.0
+    iteration_annealing: float = 0.0
+
     def __post_init__(self):
-        """Validate configuration."""
-        if self.horizon <= 0:
-            raise ValueError(f"horizon must be positive, got {self.horizon}")
-        if self.num_samples <= 0:
-            raise ValueError(f"num_samples must be positive, got {self.num_samples}")
-        if self.std_dev is None:
-            raise ValueError("std_dev must be provided for the controller")
-        if self.smoothing is not None and self.smoothing not in ["Spline"]:
-            raise ValueError(f"smoothing must be 'Spline' or None, got {self.smoothing}")
-        if self.num_control_points < 0:
-            raise ValueError(f"num_control_points must be non-negative, got {self.num_control_points}")
+        for key in (
+            "horizon",
+            "num_samples",
+            "num_iterations",
+            "seed",
+            "num_control_points",
+            "num_elites",
+        ):
+            value = getattr(self, key)
+            if value is None and key in ("num_control_points", "num_elites"):
+                continue
+            if type(value) is not int or value < (0 if key == "seed" else 1):
+                raise ValueError(f"Invalid {key}: {value}")
+        if type(self.use_gains) is not bool:
+            raise ValueError("use_gains must be a boolean")
+        for key in ("antithetic", "horizon_annealing", "iteration_annealing"):
+            object.__setattr__(self, key, _unit_interval(key, getattr(self, key)))
+        if self.num_samples < 2:
+            raise ValueError("Need at least two samples including the nominal plan")
+        if (
+            self.num_control_points is not None
+            and not 2 <= self.num_control_points <= self.horizon
+        ):
+            raise ValueError("num_control_points must be between 2 and horizon")
+        if self.solver not in ("mppi", "cem"):
+            raise ValueError("solver must be mppi or cem")
+        if self.solver == "cem":
+            if self.antithetic or self.horizon_annealing or self.iteration_annealing:
+                raise ValueError("Antithetic sampling and annealing require MPPI")
+            if self.use_gains:
+                raise ValueError("Feedback gains require MPPI")
+            if self.num_elites is None or not 1 <= self.num_elites < self.num_samples:
+                raise ValueError("CEM requires 1 <= num_elites < num_samples")
+        elif self.num_elites is not None:
+            raise ValueError("num_elites requires CEM")
+        if (
+            isinstance(self.temperature, bool)
+            or not isinstance(self.temperature, Real)
+            or not np.isfinite(self.temperature)
+            or self.temperature <= 0
+        ):
+            raise ValueError("temperature must be finite and positive")
+        # Cache once, including when dataclasses.replace changes the temperature.
+        inverse = 1.0 / float(self.temperature)
+        if (
+            not float(np.finfo(np.float32).tiny)
+            <= inverse
+            <= float(np.finfo(np.float32).max)
+        ):
+            raise ValueError("1 / temperature must be in the normal float32 range")
+        object.__setattr__(self, "_inverse_temperature", inverse)
+        std = np.asarray(self.std_dev)
+        if std.ndim != 1 or not std.size or not np.all(np.isfinite(std) & (std >= 0)):
+            raise ValueError(
+                "std_dev must be a nonempty vector of finite nonnegative values"
+            )
+        object.__setattr__(self, "std_dev", tuple(map(float, std)))
+        if self.initial_guess is not None:
+            if np.shape(self.initial_guess) != std.shape or not np.all(
+                np.isfinite(self.initial_guess)
+            ):
+                raise ValueError("initial_guess must match std_dev")
+            object.__setattr__(
+                self, "initial_guess", tuple(map(float, self.initial_guess))
+            )
 
+    @classmethod
+    def from_mapping(cls, parameters: Mapping):
+        """Construct a configuration from an already parsed controller table."""
+        return cls(**parameters)
 
-@dataclass
-class SimulationConfig:
-    """Configuration for simulation.
-
-    Attributes:
-        dt: Simulation time step (seconds)
-        num_iterations: Number of simulation steps
-        visualize: Whether to enable visualization
-    """
-    dt: float
-    num_iterations: int
-    visualize: bool = False
-    
-    def __post_init__(self):
-        """Validate configuration."""
-        if self.num_iterations <= 0:
-            raise ValueError(f"num_iterations must be positive, got {self.num_iterations}")
-
-
+    @classmethod
+    def from_toml(cls, path: str | Path):
+        with open(path, "rb") as file:
+            return cls.from_mapping(tomllib.load(file)["controller"])

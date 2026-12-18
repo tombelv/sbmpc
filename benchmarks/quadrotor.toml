@@ -1,0 +1,25 @@
+[benchmark]
+warmup = 5
+updates = 100
+
+# Crazyflie regulation, with one controller update every 20 ms.
+[task]
+dt = 0.02
+initial = [0.0, 0.0, 0.5]
+target = [0.5, 0.5, 0.5]
+
+[task.weights]
+velocity = 5.0
+angular_velocity = 1.0
+effort = [10.0, 10.0, 10.0, 100.0]
+terminal = [10.0, 1.0, 5.0, 1.0]
+
+[controller]
+solver = "mppi"
+horizon = 25
+num_samples = 1000
+num_control_points = 5
+std_dev = [0.02, 0.02, 0.02, 0.01]
+initial_guess = [0.26487, 0.0, 0.0, 0.0]
+temperature = 0.02
+seed = 420

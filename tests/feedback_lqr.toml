@@ -1,0 +1,15 @@
+# Feedback-MPPI, Section II-D, Figure 2. One update per trial.
+[task]
+dt = 0.05
+initial = [0.39269908169872414, 0.0] # pi/8
+input_limit = 0.5
+trials = 50
+sample_counts = [1000, 10000, 100000, 1000000]
+
+[controller]
+solver = "mppi"
+horizon = 25
+std_dev = [0.5]
+temperature = 0.5
+use_gains = true
+seed = 420
