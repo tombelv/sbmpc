@@ -48,6 +48,10 @@ python = "3.12.*"
 
 [tool.pixi.tasks]
 test = "python -m pytest -q"
+lint = "ruff check ."
+format-check = "ruff format --check ."
+typecheck = "ty check sbmpc"
+check = { depends-on = ["lint", "format-check", "typecheck", "test"] }
 feedback_lqr = "python -m tests.feedback_lqr"
 benchmark = "python -m benchmarks.quadrotor"
 build = "hatch build"
@@ -57,6 +61,8 @@ sbmpc = { path = ".", editable = true }
 hatch-vcs = "*"
 hatch = "*"
 pytest = "*"
+ruff = "*"
+ty = "*"
 matplotlib = ">=3.10"
 
 # CUDA feature (Linux only)

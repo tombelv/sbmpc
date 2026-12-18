@@ -1,16 +1,17 @@
 """Controller parameters shared by Python callers and TOML experiments."""
 
 import tomllib
-from collections.abc import Mapping
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field
 from numbers import Real
 from pathlib import Path
+from typing import Any, Self
 
 import numpy as np
 
 
-def _unit_interval(name: str, value: Real) -> float:
-    if not isinstance(value, Real) or not 0 <= value <= 1:
+def _unit_interval(name: str, value: object) -> float:
+    if not isinstance(value, Real) or not 0 <= float(value) <= 1:
         raise ValueError(f"{name} must be between 0 and 1")
     return float(value)
 
@@ -18,7 +19,7 @@ def _unit_interval(name: str, value: Real) -> float:
 @dataclass(frozen=True)
 class ControllerConfig:
     horizon: int
-    std_dev: tuple[float, ...]
+    std_dev: Sequence[float]
     num_samples: int = 1000
     solver: str = "mppi"
     num_iterations: int = 1
@@ -26,14 +27,14 @@ class ControllerConfig:
     _inverse_temperature: float = field(init=False, repr=False, compare=False)
     use_gains: bool = False
     num_control_points: int | None = None
-    initial_guess: tuple[float, ...] | None = None
+    initial_guess: Sequence[float] | None = None
     num_elites: int | None = None
     seed: int = 420
     antithetic: float = 0.0
     horizon_annealing: float = 0.0
     iteration_annealing: float = 0.0
 
-    def __post_init__(self):
+    def __post_init__(self) -> None:
         for key in (
             "horizon",
             "num_samples",
@@ -51,6 +52,14 @@ class ControllerConfig:
             raise ValueError("use_gains must be a boolean")
         for key in ("antithetic", "horizon_annealing", "iteration_annealing"):
             object.__setattr__(self, key, _unit_interval(key, getattr(self, key)))
+        if self.horizon > 1 and self.horizon_annealing == 1:
+            raise ValueError(
+                "horizon_annealing must be below 1 to perturb the first command"
+            )
+        if self.num_iterations > 1 and self.iteration_annealing == 1:
+            raise ValueError(
+                "iteration_annealing must be below 1 to perturb the final iteration"
+            )
         if self.num_samples < 2:
             raise ValueError("Need at least two samples including the nominal plan")
         if (
@@ -101,11 +110,11 @@ class ControllerConfig:
             )
 
     @classmethod
-    def from_mapping(cls, parameters: Mapping):
+    def from_mapping(cls, parameters: Mapping[str, Any]) -> Self:
         """Construct a configuration from an already parsed controller table."""
         return cls(**parameters)
 
     @classmethod
-    def from_toml(cls, path: str | Path):
+    def from_toml(cls, path: str | Path) -> Self:
         with open(path, "rb") as file:
             return cls.from_mapping(tomllib.load(file)["controller"])

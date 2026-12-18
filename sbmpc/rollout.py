@@ -28,7 +28,9 @@ class Rollout(Protocol):
 class JaxRollout:
     """Roll out a discrete model and scale both running and terminal costs by dt."""
 
-    def __init__(self, step: DiscreteModel, objective: BaseObjective, dt: float):
+    def __init__(
+        self, step: DiscreteModel, objective: BaseObjective, dt: float
+    ) -> None:
         if not math.isfinite(dt) or dt <= 0:
             raise ValueError("dt must be positive")
         self.step, self.objective, self.dt = step, objective, dt
@@ -38,7 +40,7 @@ class JaxRollout:
             jax.value_and_grad(self.single), in_axes=(None, 0, None)
         )
 
-    def single(self, state, controls, reference):
+    def single(self, state: Array, controls: Array, reference: Array) -> Array:
         def advance(x, pair):
             u, r = pair
             return self.step(x, u, self.dt), self.objective.cost_and_constraints(
@@ -51,7 +53,9 @@ class JaxRollout:
             + self.objective.final_cost_and_constraints(final, reference[-1])
         )
 
-    def evaluate(self, state, controls, reference, *, gradients):
+    def evaluate(
+        self, state: Array, controls: Array, reference: Array, *, gradients: bool
+    ) -> tuple[Array, Array | None]:
         if gradients:
             return self._gradients(state, controls, reference)
         return self._costs(state, controls, reference), None

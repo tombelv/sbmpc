@@ -7,7 +7,8 @@ JAX and runs without MuJoCo.
 
 ## Environment and tests
 
-Use `pixi install` followed by `pixi run test`. On Linux with CUDA, use
+Run `pixi install --locked` and `pixi run check` to run Ruff, type checking
+and the tests. Use `pixi run test` for the tests alone. On Linux with CUDA, use
 `pixi install -e cuda` and `pixi run -e cuda test`. To build the package,
 run `pixi run build`. For the library alone, `python -m pip install -e .`
 installs the checkout in an existing Python 3.11+ environment.

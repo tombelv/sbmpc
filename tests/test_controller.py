@@ -175,7 +175,7 @@ def test_exact_nominal_and_timestep():
 
 
 def test_discrete_model_uses_next_state_directly():
-    # A fixed-rate recurrence already includes the sampling interval.
+    # The discrete-time linear system already includes the sampling period.
     def recurrence(x, u, dt):
         return 0.5 * x + u
 
@@ -278,3 +278,69 @@ def test_large_sample_feedback_matches_float64_reduction():
     )
     np.testing.assert_allclose(plan[0, 0], weights @ actions, atol=2e-6)
     np.testing.assert_allclose(gain[0], expected, atol=5e-5)
+
+
+@pytest.mark.parametrize("use_gains", [True, False])
+def test_annealing_cannot_freeze_active_updates(use_gains):
+    with pytest.raises(ValueError, match="horizon_annealing"):
+        controller(use_gains=use_gains, horizon_annealing=1)
+    with pytest.raises(ValueError, match="iteration_annealing"):
+        controller(use_gains=use_gains, num_iterations=2, iteration_annealing=1)
+    # A single step or iteration has no reduction, even at full strength.
+    controller(
+        horizon=1, use_gains=use_gains, horizon_annealing=1, iteration_annealing=1
+    )
+
+
+def test_single_elite_keeps_exploring():
+    c = controller(solver="cem", num_elites=1, num_iterations=4, num_control_points=3)
+    solution = c.solve([0.0], [0.5])
+    assert np.ptp(solution.costs) > 0
+    stats = c.diagnostics(solution)
+    assert stats.effective_sample_size == 1
+    assert stats.max_weight == 1
+
+
+@pytest.mark.parametrize("solver, elites", [("mppi", None), ("cem", 3)])
+def test_diagnostics_and_failed_samples(solver, elites):
+    c = controller(solver=solver, num_elites=elites, num_samples=4, temperature=0.5)
+    sol = c.solve([0.0], [0.5])
+    state = c.state
+    stats = jax.jit(c.diagnostics)
+    uniform = stats(sol._replace(costs=jnp.ones(4)))
+    assert uniform.effective_sample_size == (elites or 4)
+    assert uniform.valid_samples == 4
+    invalid = stats(sol._replace(costs=jnp.full(4, jnp.nan)))
+    assert (
+        invalid.valid_samples
+        == invalid.effective_sample_size
+        == invalid.max_weight
+        == 0
+    )
+    assert jnp.isposinf(invalid.best_cost)
+    partial = stats(
+        sol._replace(costs=jnp.array([0.0, 0.5 * jnp.log(3.0), jnp.inf, jnp.nan]))
+    )
+    assert partial.valid_samples == 2 and partial.best_cost == 0
+    np.testing.assert_allclose(partial.max_weight, 0.75 if solver == "mppi" else 0.5)
+    np.testing.assert_allclose(
+        partial.effective_sample_size, 1.6 if solver == "mppi" else 2.0, rtol=1e-6
+    )
+    assert c.state is state
+
+
+def test_failed_rollouts_do_not_corrupt_controls_or_gains():
+    mean = jnp.array([[0.25]])
+    samples = jnp.array([[[jnp.nan]], [[0.5]]])
+    costs = jnp.array([jnp.inf, 1.0])
+    gradients = jnp.array([[jnp.nan], [1.0]])
+    plan, gain = mppi(mean, samples, costs, gradients, 1.0)
+    np.testing.assert_array_equal(plan, [[0.5]])
+    np.testing.assert_array_equal(gain, [[0.0]])
+    plan, gain = mppi(mean, samples, jnp.full(2, jnp.inf), gradients, 1.0)
+    np.testing.assert_array_equal(plan, mean)
+    np.testing.assert_array_equal(gain, [[0.0]])
+    std = jnp.ones_like(mean)
+    plan, scale = cem(mean, std, samples, costs, 2, None)
+    np.testing.assert_array_equal(plan, [[0.5]])
+    np.testing.assert_array_equal(scale, std)

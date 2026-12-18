@@ -2,24 +2,24 @@
 
 import jax
 import jax.numpy as jnp
-import numpy as np
-from scipy.interpolate import CubicSpline
+from jax import Array
 
-from .config import _unit_interval
+from ..config import ControllerConfig, _unit_interval
+from .interpolation import spline_basis
 
 
-def _decay(count, strength):
+def _decay(count: int, strength: float) -> Array:
     return jnp.linspace(1.0, 1.0 - strength, count, dtype=jnp.float32)
 
 
-def horizon_annealing(horizon: int, strength: float = 1.0) -> jax.Array:
+def horizon_annealing(horizon: int, strength: float = 1.0) -> Array:
     """Linearly ramp noise from 1 - strength to full scale across knots or actions."""
     if type(horizon) is not int or horizon < 1:
         raise ValueError("horizon must be a positive integer")
     return _decay(horizon, _unit_interval("horizon_annealing", strength))[::-1]
 
 
-def iteration_annealing(num_iterations: int, strength: float = 1.0) -> jax.Array:
+def iteration_annealing(num_iterations: int, strength: float = 1.0) -> Array:
     """Linearly reduce noise from full scale to 1 - strength within each solve."""
     if type(num_iterations) is not int or num_iterations < 1:
         raise ValueError("num_iterations must be a positive integer")
@@ -27,7 +27,7 @@ def iteration_annealing(num_iterations: int, strength: float = 1.0) -> jax.Array
 
 
 class GaussianSampler:
-    def __init__(self, config):
+    def __init__(self, config: ControllerConfig) -> None:
         h = config.horizon
         k = config.num_control_points or h
         n = config.num_samples - 1
@@ -44,21 +44,25 @@ class GaussianSampler:
             if config.iteration_annealing and config.num_iterations > 1
             else None
         )
-        self.grid = None
-        if k < h:
-            grid = np.rint(np.linspace(0, h - 1, k)).astype(int)
-            self.grid = jnp.asarray(grid)
-            # The spline is linear in knot values. Factor it once outside the solve.
-            basis = CubicSpline(grid, np.eye(k), bc_type="natural")(np.arange(h))
-            self.basis = jnp.asarray(basis, dtype=jnp.float32)
+        self.grid, self.basis = spline_basis(h, k)
 
-    def sample(self, key, mean, std, lower, upper, *, iteration=0):
+    def sample(
+        self,
+        key: Array,
+        mean: Array,
+        std: Array,
+        lower: Array,
+        upper: Array,
+        *,
+        iteration: int | Array = 0,
+    ) -> Array:
+        """Add (M, nu) knot noise to an (H, nu) plan, returning (N, H, nu)."""
         if self.knot_scale is not None:
             std = std * self.knot_scale
         if self.iteration_scale is not None:
             std = std * self.iteration_scale[iteration]
         noise = jax.random.normal(key, self.shape, dtype=mean.dtype) * std
-        if self.grid is not None:
+        if self.basis is not None:
             noise = self.basis @ noise
         if self.pairs:
             noise = jnp.concatenate([noise, -noise[: self.pairs]])

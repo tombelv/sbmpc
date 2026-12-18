@@ -64,8 +64,8 @@ control sequence and applies the input limits before simulating the robot.
 | `temperature` | `1.0` | Positive, finite cost scale $\lambda$. Lower values give more weight to trajectories with lower cost. |
 | `use_gains` | `false` | Compute the [feedback gain](rollouts.md#feedback-gains) for the first command. Requires cost gradients with respect to the initial state. |
 | `antithetic` | `0.0` | Fraction of sampled perturbations to pair, from 0 to 1. |
-| `horizon_annealing` | `0.0` | Fraction by which to reduce `std_dev` at the first knot, from 0 to 1. |
-| `iteration_annealing` | `0.0` | Fraction by which to reduce `std_dev` on the last iteration, from 0 to 1. |
+| `horizon_annealing` | `0.0` | Fraction by which to reduce `std_dev` at the first knot. Use $0 \le a < 1$. |
+| `iteration_annealing` | `0.0` | Fraction by which to reduce `std_dev` on the last iteration. Use $0 \le b < 1$. |
 
 ### MPPI weights
 
@@ -106,7 +106,7 @@ stays fixed.
 
 **MPPI runs one iteration per solve by default.** Two settings scale the
 noise standard deviation $\sigma$ (`std_dev`) before spline interpolation
-and input limits. Both range from 0 to 1 and default to 0.
+and input limits. Both default to 0.
 
 - `horizon_annealing` ($a$) increases the noise from $(1-a)\sigma$ at the
   first knot to $\sigma$ at the last. Without splines, the same rule applies
@@ -124,9 +124,9 @@ $$
 $$
 
 If $M=1$, the first factor is 1. If $I=1$, the second factor is 1.
-With multiple steps, `horizon_annealing = 1.0` gives zero noise on the
-first command. With multiple iterations, `iteration_annealing = 1.0`
-gives zero noise on the last iteration.
+With multiple steps, `horizon_annealing` must be below 1 so the first
+command can change. With multiple iterations, `iteration_annealing` must
+be below 1 so the last iteration can still explore different commands.
 
 For example, these settings under `[controller]` give 5% of `std_dev` at the
 first knot and 100% at the last.
@@ -146,8 +146,9 @@ by 1, 0.75 and 0.5 in successive iterations. Inspect the multipliers with
 For $N$ samples, CEM requires at least one elite and at most $N-1$. The solver
 selects the `num_elites` trajectories with the lowest costs at each iteration.
 It uses their mean control sequence and the variance of each input to
-sample the next set of trajectories. At the next control update, the noise
-standard deviation returns to `std_dev`.
+sample the next set of trajectories. If only one elite has a finite cost,
+CEM uses its plan and keeps the previous standard deviation. At the next
+control update, the standard deviation returns to `std_dev`.
 Leave feedback, pairing and annealing disabled. CEM ignores temperature.
 
 ```toml
@@ -190,15 +191,33 @@ leaves `controller.state` unchanged. Run one update before measuring solve
 time so that compilation finishes first. Use `jax.block_until_ready` to
 wait for the computation to finish before stopping the timer.
 
-## Migration
+## Solver diagnostics
 
-To preserve an existing MPPI setup, take the reciprocal of the previous inverse
-temperature. For example, an inverse temperature of 50 becomes `temperature = 0.02`
-in both TOML and Python. The standalone `sbmpc.solvers.mppi`
-function also takes the temperature as its final argument.
+Call `controller.diagnostics(solution)` to inspect the last iteration of
+a solve. The controller computes these statistics only when requested.
 
-Construct `ControllerConfig` and `MPCController` directly. These replace
-`settings.Config`, the model factories and `build_all`. The robot examples,
-model files and MuJoCo simulation loop now live in the
-[playground repository](https://github.com/tombelv/playground).
-Run `pixi run mppi quadrotor --viewer web` from that repository.
+```python
+solution = controller.solve(state, reference)
+stats = controller.diagnostics(solution)
+print(stats.valid_samples, stats.best_cost)
+print(stats.effective_sample_size, stats.max_weight)
+```
+
+`valid_samples` counts trajectories with finite cost. `best_cost` is the
+lowest of these costs. `max_weight` is the largest normalized weight.
+The effective sample size measures how many trajectories contribute to
+the new plan.
+
+$$
+N_{\mathrm{eff}} = \frac{1}{\sum_{i=1}^{N} w_i^2}.
+$$
+
+With equal weights, $N_{\mathrm{eff}} = N$. A value near 1 means that
+one trajectory dominates the command. For MPPI, increasing `temperature`
+spreads the weight over more trajectories. For CEM, the effective sample
+size equals the number of elites with finite cost.
+
+Both solvers ignore nonfinite costs. If every trajectory fails, the
+controller keeps the plan it started that iteration with and returns
+zero gains when feedback is enabled. In this case `best_cost` is positive
+infinity and all three other statistics are zero.

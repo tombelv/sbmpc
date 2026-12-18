@@ -1,0 +1,49 @@
+name: CI
+
+on: [push, pull_request]
+
+permissions:
+  contents: read
+
+jobs:
+  check:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04, macos-15]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - uses: prefix-dev/setup-pixi@d1af373bdf6d2a003fc7eb787cdc422fc85ab0aa # v0.11.4
+        with:
+          pixi-version: v0.83.0
+          manifest-path: pyproject.toml
+          locked: true
+          cache: false
+      - run: pixi run --locked check
+      - name: Build and verify distributions
+        if: runner.os == 'Linux'
+        run: |
+          pixi run --locked build
+          if [[ "$GITHUB_REF" == refs/tags/v* ]]; then
+            test -f "dist/sbmpc-${GITHUB_REF_NAME#v}-py3-none-any.whl"
+          fi
+          pixi run --locked python -m zipfile -e dist/*.whl "$RUNNER_TEMP/wheel"
+          pixi run --locked python -I - <<'PY'
+          import os, sys
+          os.chdir(os.environ["RUNNER_TEMP"])
+          sys.path.insert(0, "wheel")
+          import sbmpc
+          assert os.path.samefile(os.path.dirname(sbmpc.__file__), "wheel/sbmpc")
+          assert os.path.isfile("wheel/sbmpc/py.typed")
+          PY
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: runner.os == 'Linux'
+        with:
+          name: sbmpc-dist
+          path: dist/
+          if-no-files-found: error

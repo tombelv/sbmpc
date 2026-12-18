@@ -64,3 +64,4 @@ print(solution.controls[0], solution.gains)
 - [Models, costs and feedback](docs/rollouts.md) explains how to predict robot motion and compute feedback gains.
 - [Quadrotor benchmark](docs/experiments.md) covers the timing setup and test commands.
 - [Contributors and publications](docs/references.md) includes the Feedback-MPPI citation.
+- [Changelog](CHANGELOG.md) covers upgrades and compatibility.
