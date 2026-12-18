@@ -4,156 +4,77 @@
 
 ## Discrete-time models
 
-A model predicts the next state $x_{k+1}$ from the current state $x_k$
-and the control input $u_k$ held for one sampling period $T$. Pass a
-JAX-compatible function `step(x, u, dt)` to `JaxRollout`, with `dt` set
-to $T$ in seconds. Return a state with the same shape and data type as `x`.
+`JaxRollout(step, objective, dt)` calls `step(x, u, dt)` once per control
+interval. The JAX function must preserve the state shape and dtype.
+For models with internal integration steps, pass the **control period**
+as `dt` and subdivide it inside `step`.
 
-In the [quick start](../README.md#solve-a-tracking-problem), the input
-is a velocity command, so the position evolves as $x_{k+1} = x_k + T u_k$.
-
-For a **discrete-time linear system**, the state update is
-
-$$
-x_{k+1} = A x_k + B u_k.
-$$
-
-For example, a double integrator has position $p_k$, velocity $v_k$ and
-acceleration input $u_k$. Holding the acceleration constant over one
-sampling period gives
-
-$$
-x_k = \begin{bmatrix} p_k \\ v_k \end{bmatrix},
-\qquad
-A = \begin{bmatrix} 1 & T \\ 0 & 1 \end{bmatrix},
-\qquad
-B = \begin{bmatrix} T^2/2 \\ T \end{bmatrix}.
-$$
-
-The following function constructs both matrices from the sampling period
-passed by `JaxRollout`.
-
-```python
-import jax.numpy as jnp
-
-
-def step(x, u, dt):
-    A = jnp.array([[1.0, dt], [0.0, 1.0]])
-    B = jnp.array([[0.5 * dt**2], [dt]])
-    return A @ x + B @ u
-```
-
-For a 50 ms sampling period, use `JaxRollout(step, objective, dt=0.05)`.
-For nonlinear dynamics, `step` can integrate the equations of motion over
-the same interval.
+For a discrete-time linear system with fixed matrices, `step` can
+return `A @ x + B @ u`. Set `dt` to the discretization period for cost scaling.
 
 ## Quadratic costs
 
-For a position target, the tracking error is $r = p - p_{\mathrm{ref}}$.
-The function `residual` can also compute a nonlinear error, such as the
-distance between a robot's end effector and a target. For a residual $r$
-and weight $W$, `QuadraticCost(residual, weight)` evaluates
+`QuadraticCost(residual, weight)` evaluates $r^\top W r$. The residual
+returns a scalar or 1D array. Weights can be scalar, diagonal (1D) or
+symmetric (2D). The [implementation](../sbmpc/objective.py) computes the gradient with
+a vector–Jacobian product using $2Wr$.
 
-$$
-\ell = r^\top W r.
-$$
-
-Choose $W$ according to the error you want to penalize.
-
-- A scalar gives every component the same weight.
-- A vector sets the diagonal of $W$. For example, `[10, 10, 1]` penalizes
-  a 1 cm error in $x$ or $y$ ten times as much as a 1 cm error in $z$.
-- A symmetric matrix lets you include cross terms.
-
-For Feedback-MPPI, JAX computes the cost gradient without forming the
-full Jacobian $J_r$.
-
-$$
-\nabla_x \ell = 2 J_r^\top W r,
-\qquad J_r = \frac{\partial r}{\partial x}.
-$$
-
-`QuadraticObjective` accepts one or more terms for the running cost and
-an optional terminal cost. To mix quadratic and other costs, call
-`QuadraticCost` inside your own `BaseObjective`.
+`QuadraticObjective(running=..., terminal=...)` accepts one term or a
+sequence for each argument. Running residuals take `(x, u, ref)` and
+terminal residuals take `(x, ref)`. The terminal cost defaults to zero.
 
 ## Constraints and time scaling
 
-For custom costs, subclass `BaseObjective` and implement
-`running_cost(x, u, ref)`. The optional `final_cost(x, ref)` defaults to zero.
-Write each inequality as $g \le 0$. Return its value from
-`constraints(x, u, ref)` or `terminal_constraints(x, ref)`.
-For example, a joint angle limit $q \le q_{\max}$ gives $g = q - q_{\max}$.
-By default, `make_barrier` adds 1,000 to the cost for each violated
-constraint. This penalty allows violations. Use `input_bounds` to enforce
-hard limits on control inputs.
+For custom objectives, implement `BaseObjective.running_cost(x, u, ref)`
+and optionally `final_cost(x, ref)`. Return inequalities $g\le0$ from
+`constraints(x, u, ref)` and `terminal_constraints(x, ref)`.
+The default `make_barrier` adds 1,000 per positive component, independent
+of violation magnitude. Use `input_bounds` for hard command limits.
 
-`JaxRollout` evaluates the running cost $\ell$ before each state update.
-For a horizon of $H$ steps, it scales both the running costs and the
-terminal cost $\ell_f$ by the sampling period $T$, including any penalties.
+`JaxRollout` evaluates each running cost **before** advancing the state.
+The control period $T$ multiplies the terminal cost and constraint
+penalties as well as the running costs.
 
 $$
-J = T \left(\sum_{k=0}^{H-1} \ell(x_k, u_k) + \ell_f(x_H)\right).
+J = T\left(\sum_{k=0}^{H-1}\ell(x_k,u_k,r_k)+\ell_f(x_H,r_H)\right).
 $$
 
-Changing `dt` therefore affects the MPPI weights at a fixed temperature.
+Changing `dt` changes the cost scale relative to MPPI `temperature`.
 
 ## Custom rollouts
 
-A rollout simulates a sequence of control inputs and computes its cost.
-To use your own simulator, implement
-`rollout.evaluate(state, controls, reference, gradients=...)`. The controller
-calls this function from JAX-compiled code. Start all $N$ trajectories
-from the same state and simulate $H$ control intervals for each one.
+Implement [`Rollout.evaluate(state, controls, reference, *, gradients)`](../sbmpc/rollout.py)
+inside JAX-compiled code. All $N$ sequences share the same initial state
+and reference window.
 
-Here `nx`, `nu` and `nr` are the dimensions of the state, input and
-reference vectors.
-
-| Argument or result | Shape | Meaning |
+| Array | Shape | Convention |
 | --- | --- | --- |
 | `state` | `(nx,)` | Initial state |
-| `controls` | `(N, H, nu)` | Control sequences after applying input limits |
-| `reference` | `(H + 1, nr)` | Running and terminal targets |
-| `costs` | `(N,)` | Total cost of each trajectory |
-| Cost gradients | `(N, nx)` | Derivative of each cost with respect to the initial state |
+| `controls` | `(N, H, nu)` | Bounded sequences, sample axis first |
+| `reference` | `(H + 1, nr)` | Terminal reference at index `H` |
+| `costs` | `(N,)` | One scalar per sequence, including time scaling |
+| `cost_gradients` | `(N, nx)` | Derivatives with respect to the initial state |
 
-Return `(costs, None)` when `gradients=False` and `(costs, cost_gradients)`
-when `gradients=True`. See the [Python interface](../sbmpc/rollout.py).
+Return `(costs, None)` for `gradients=False` and
+`(costs, cost_gradients)` for `gradients=True`. The controller applies
+no additional time scaling.
 
 ## Feedback gains
 
-Set `use_gains=True` to compute the feedback gain $K$ for the first
-command. Between MPC updates, use the difference between the measured
-and nominal states to correct the command.
+`use_gains=True` requests cost gradients only on the last MPPI iteration.
+The [solver](../sbmpc/solvers/mppi.py) holds the sampled sequences fixed
+and differentiates their [weights](controller.md#mppi-weights).
+Here $g_i=\nabla_{x_0}J_i$ and $\delta u_{i,0}$ is the first-command
+perturbation after clipping.
 
 $$
-u = u_{\mathrm{nom}} + K \left(x_{\mathrm{meas}} - x_{\mathrm{nom}}\right).
-$$
-
-Apply the input limits to the corrected command. For trajectory $i$, let $J_i$ be its total cost and $w_i$ its
-[MPPI weight](controller.md#mppi-weights). Let $\delta u_{i,0}$ be the
-difference between its first command and the nominal first command after
-applying input limits.
-
-With temperature $\lambda$, the gradient of each weight with respect to
-the initial state $x_0$ is
-
-$$
-g_i = \nabla_{x_0} J_i,
+\nabla_{x_0}w_i = -\frac{w_i}{\lambda}
+\left(g_i-\sum_j w_j g_j\right),
 \qquad
-\nabla_{x_0} w_i =
--\frac{w_i}{\lambda}
-\left(g_i - \sum_{j=1}^{N} w_j g_j\right).
+K = \sum_i \delta u_{i,0}\left(\nabla_{x_0} w_i\right)^\top.
 $$
 
-Feedback-MPPI combines these gradients to compute the gain for the first
-command.
-
-$$
-K = \sum_{i=1}^{N} \delta u_{i,0} \left(\nabla_{x_0} w_i\right)^\top.
-$$
-
-Each row of $K$ corresponds to a control input and each column to a state
-variable. With multiple iterations, the controller computes this gain only
-on the last iteration. It holds the sampled control sequences fixed when
-differentiating their costs and weights.
+`solution.gains` is a single matrix for the first command. Its sign
+convention is $u=u_{\mathrm{nom}}+K(x_{\mathrm{meas}}-x_{\mathrm{nom}})$.
+The caller propagates the nominal state and clips the corrected command.
+See the [playground simulation loop](https://github.com/tombelv/playground/blob/main/simulation/runner.py).
