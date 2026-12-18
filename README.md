@@ -6,8 +6,27 @@ and the cross-entropy method (CEM).
 
 ## Quick start
 
-From the repository root, install the environment with [Pixi](https://pixi.sh/)
-and run the quadrotor benchmark.
+Install [Pixi](https://pixi.sh/) and Git, then choose an environment
+from the `sbmpc` directory. **The default environment uses the CPU,
+even on a machine with an NVIDIA GPU.**
+
+### NVIDIA GPU on Linux x86-64
+
+Use `-e cuda` for both installation and execution. Installing the CUDA
+environment leaves the default environment unchanged.
+
+```bash
+nvidia-smi
+pixi install --locked -e cuda
+pixi run -e cuda python -c "import jax; d = jax.devices()[0]; print(d.platform, d.device_kind)"
+pixi run -e cuda benchmark
+```
+
+The Python command should print `gpu` and the NVIDIA device name.
+See [CUDA setup and troubleshooting](docs/experiments.md#cuda-setup-and-troubleshooting)
+for driver requirements and device checks.
+
+### CPU on Linux x86-64 or Apple silicon
 
 ```bash
 pixi install --locked
@@ -15,8 +34,7 @@ pixi run benchmark
 ```
 
 The benchmark reports the median and 95th percentile solve times for MPPI
-and Feedback-MPPI. Use `pixi run benchmark --output timings.csv` to save
-the individual measurements.
+and Feedback-MPPI. Append `--output timings.csv` to save the measurements.
 
 ## Solve a tracking problem
 
@@ -24,7 +42,8 @@ This example controls a point moving along a line. The target is 1 m from
 the starting position. The controller chooses a velocity every 50 ms,
 subject to a speed limit of 2 m/s.
 
-Save the example as `track.py` and run `pixi run python track.py`.
+Save the example as `track.py`. Run `pixi run python track.py` on the CPU
+or `pixi run -e cuda python track.py` on the GPU.
 
 ```python
 from sbmpc import ControllerConfig, JaxRollout, MPCController
@@ -66,6 +85,8 @@ use the Franka preset.
 ```bash
 pixi run mppi franka --steps 200
 ```
+
+For GPU execution, follow the [playground CUDA setup](https://github.com/tombelv/playground/blob/main/docs/running.md#cuda-setup-and-troubleshooting).
 
 ## Documentation
 
