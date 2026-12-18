@@ -30,24 +30,22 @@ A = \begin{bmatrix} 1 & T \\ 0 & 1 \end{bmatrix},
 B = \begin{bmatrix} T^2/2 \\ T \end{bmatrix}.
 $$
 
-For a sampling period of $T = 50\,\mathrm{ms}$, the model in Python is
+The following function constructs both matrices from the sampling period
+passed by `JaxRollout`.
 
 ```python
 import jax.numpy as jnp
 
-T = 0.05
-A = jnp.array([[1.0, T], [0.0, 1.0]])
-B = jnp.array([[0.5 * T**2], [T]])
-
 
 def step(x, u, dt):
+    A = jnp.array([[1.0, dt], [0.0, 1.0]])
+    B = jnp.array([[0.5 * dt**2], [dt]])
     return A @ x + B @ u
 ```
 
-The matrices $A$ and $B$ already include the sampling period, so `step`
-can ignore `dt` here. Pass the same period to `JaxRollout` so it
-scales the cost correctly. For nonlinear dynamics, `step` can integrate
-the equations of motion over the same interval.
+For a 50 ms sampling period, use `JaxRollout(step, objective, dt=0.05)`.
+For nonlinear dynamics, `step` can integrate the equations of motion over
+the same interval.
 
 ## Quadratic costs
 
@@ -86,8 +84,9 @@ For custom costs, subclass `BaseObjective` and implement
 Write each inequality as $g \le 0$. Return its value from
 `constraints(x, u, ref)` or `terminal_constraints(x, ref)`.
 For example, a joint angle limit $q \le q_{\max}$ gives $g = q - q_{\max}$.
-By default `make_barrier` adds 1,000 to the cost for each violated
-constraint. These are soft constraints.
+By default, `make_barrier` adds 1,000 to the cost for each violated
+constraint. This penalty allows violations. Use `input_bounds` to enforce
+hard limits on control inputs.
 
 `JaxRollout` evaluates the running cost $\ell$ before each state update.
 For a horizon of $H$ steps, it scales both the running costs and the
@@ -123,15 +122,15 @@ when `gradients=True`. See the [Python interface](../sbmpc/rollout.py).
 
 ## Feedback gains
 
-The gain $K$ describes how the first control input changes when the
-measured state differs from the nominal state. Between MPC updates,
-apply the correction
+Set `use_gains=True` to compute the feedback gain $K$ for the first
+command. Between MPC updates, use the difference between the measured
+and nominal states to correct the command.
 
 $$
 u = u_{\mathrm{nom}} + K \left(x_{\mathrm{meas}} - x_{\mathrm{nom}}\right).
 $$
 
-For trajectory $i$, let $J_i$ be its total cost and $w_i$ its
+Apply the input limits to the corrected command. For trajectory $i$, let $J_i$ be its total cost and $w_i$ its
 [MPPI weight](controller.md#mppi-weights). Let $\delta u_{i,0}$ be the
 difference between its first command and the nominal first command after
 applying input limits.

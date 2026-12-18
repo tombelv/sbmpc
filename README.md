@@ -1,39 +1,30 @@
-# Sampling-Based MPC
+# Sampling-based model predictive control
 
-`sbmpc` is a JAX library for model predictive control. It supports
-model predictive path integral control (MPPI), [Feedback-MPPI](https://arxiv.org/abs/2506.14855)
-and the cross-entropy method (CEM). Supply a discrete-time model, a cost
-function and input limits to compute a sequence of control commands.
+`sbmpc` is a JAX library for model predictive control (MPC). It implements
+model predictive path integral control (MPPI), [Feedback-MPPI](docs/references.md#citing-feedback-mppi)
+and the cross-entropy method (CEM).
 
-## Robot examples
-
-The [playground repository](https://github.com/tombelv/playground) contains
-MuJoCo examples for the Franka Panda, Crazyflie, HalfCheetah and a unicycle.
-To run the Franka reaching example from the `playground` directory, use
-
-```bash
-pixi run mppi franka --steps 200
-```
-
-## Run the quadrotor benchmark
+## Quick start
 
 From the repository root, install the environment with [Pixi](https://pixi.sh/)
-and compare MPPI with Feedback-MPPI on the same tracking problem.
+and run the quadrotor benchmark.
 
 ```bash
-pixi install
+pixi install --locked
 pixi run benchmark
 ```
 
-The benchmark prints median and 95th percentile solve times. To save the
-individual measurements, run `pixi run benchmark --output timings.csv`.
+The benchmark reports the median and 95th percentile solve times for MPPI
+and Feedback-MPPI. Use `pixi run benchmark --output timings.csv` to save
+the individual measurements.
 
 ## Solve a tracking problem
 
-Save this example as `track.py` and run `pixi run python track.py`.
-The controller plans a motion toward a target 1 m away, with a speed
-limit of 2 m/s and a sampling period of 50 ms. The example prints the
-first velocity command and its feedback gain.
+This example controls a point moving along a line. The target is 1 m from
+the starting position. The controller chooses a velocity every 50 ms,
+subject to a speed limit of 2 m/s.
+
+Save the example as `track.py` and run `pixi run python track.py`.
 
 ```python
 from sbmpc import ControllerConfig, JaxRollout, MPCController
@@ -54,14 +45,32 @@ objective = QuadraticObjective(
 config = ControllerConfig(horizon=25, std_dev=[0.5], temperature=0.5, use_gains=True)
 rollout = JaxRollout(step, objective, dt=0.05)
 controller = MPCController(config, rollout, input_bounds=(-2.0, 2.0))
-solution = controller.solve([0.0], [1.0])
+
+state = [0.0]
+reference = [1.0]
+solution = controller.solve(state, reference)
 print(solution.controls[0], solution.gains)
+```
+
+The first output is the velocity command in m/s. The second is the feedback
+gain for that command. In a control loop, call `solve` with the measured
+state at each update.
+
+## Robot examples
+
+The [playground repository](https://github.com/tombelv/playground) provides
+MuJoCo simulations for the Franka Panda, Crazyflie, HalfCheetah and a
+unicycle. To run a four-second reaching task from the `playground` directory,
+use the Franka preset.
+
+```bash
+pixi run mppi franka --steps 200
 ```
 
 ## Documentation
 
-- [Controller settings](docs/controller.md) covers TOML, sampling, solver options and warm starts.
-- [Models, costs and feedback](docs/rollouts.md) explains how to predict robot motion and compute feedback gains.
-- [Quadrotor benchmark](docs/experiments.md) covers the timing setup and test commands.
-- [Contributors and publications](docs/references.md) includes the Feedback-MPPI citation.
-- [Changelog](CHANGELOG.md) covers upgrades and compatibility.
+- [Controller settings](docs/controller.md) — sampling, solver parameters, warm starts and diagnostics
+- [Models, costs and feedback](docs/rollouts.md) — discrete dynamics, objectives and custom rollouts
+- [Quadrotor benchmark and development](docs/experiments.md) — timing, tests and packaging
+- [Contributors and publications](docs/references.md) — research papers and BibTeX
+- [Release notes](CHANGELOG.md) — public API and compatibility policy

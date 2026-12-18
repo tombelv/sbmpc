@@ -1,10 +1,15 @@
 # Controller settings
 
-[Quick start](../README.md) · [Models and feedback](rollouts.md) · [Benchmarks](experiments.md)
+[Quick start](../README.md) · [Models and feedback](rollouts.md) · [Quadrotor benchmark](experiments.md)
 
 ## Load a configuration
 
-Use the same field names in Python and TOML. Save this example as `controller.toml`.
+`ControllerConfig` requires a prediction horizon and a noise standard
+deviation for each control input. For a single input, start with
+`ControllerConfig(horizon=25, std_dev=[0.5])`.
+
+Python and TOML use the same field names. To configure Feedback-MPPI,
+save this example as `controller.toml`.
 
 ```toml
 [controller]
@@ -24,17 +29,15 @@ from sbmpc import ControllerConfig
 config = ControllerConfig.from_toml("controller.toml")
 ```
 
-If you already parsed the file, pass the inner table to
-`ControllerConfig.from_mapping(spec["controller"])`. To start with defaults
-in Python, use `ControllerConfig(horizon=25, std_dev=[0.5])`.
+For a TOML file parsed into a dictionary `spec`, use
+`ControllerConfig.from_mapping(spec["controller"])`.
 
 ## Shared parameters
 
-At each control update, the controller predicts how the robot would move
-under several control sequences. It evaluates their costs and computes a
-new sequence. The **nominal sequence** is the initial guess on the first
-update and usually the previous solution shifted forward by one step
-after that. Reusing the previous solution is called a warm start.
+At each update, the controller samples control sequences around a
+**nominal sequence**, predicts the resulting motion and evaluates the
+cost of each trajectory. The first solve starts from `initial_guess`.
+Subsequent solves use a [warm start](#solve-and-reset).
 
 | Field | Default | Meaning |
 | --- | --- | --- |
@@ -55,7 +58,7 @@ points give a straight line. The controller adds this noise to the nominal
 control sequence and applies the input limits before simulating the robot.
 
 **To disable interpolation**, remove `num_control_points` or set it equal to
-`horizon`. Pairing and annealing still work with independent time steps.
+`horizon`. Pairing and annealing also apply to independently sampled time steps.
 
 ## MPPI parameters
 
@@ -91,11 +94,11 @@ U_i^- = U - \epsilon_i.
 $$
 
 For example, a joint target of 1 rad and a perturbation of 0.02 rad give
-targets of 1.02 rad and 0.98 rad. The controller then applies joint limits,
+targets of 1.02 rad and 0.98 rad. The controller then applies input limits,
 which can break the symmetry.
 
 Set `antithetic = 0.0` to sample all perturbations independently or `1.0`
-to form as many pairs as possible. `false` and `true` also work.
+to form as many pairs as possible.
 
 The sampler reserves one nominal plan and rounds down to complete pairs.
 For example, `num_samples = 129` and `antithetic = 0.75` give 48 pairs
@@ -104,9 +107,9 @@ stays fixed.
 
 ### Linear annealing
 
-**MPPI runs one iteration per solve by default.** Two settings scale the
-noise standard deviation $\sigma$ (`std_dev`) before spline interpolation
-and input limits. Both default to 0.
+Annealing scales the noise standard deviation $\sigma$ (`std_dev`)
+before spline interpolation and input clipping. Two coefficients control
+how the noise varies within a solve.
 
 - `horizon_annealing` ($a$) increases the noise from $(1-a)\sigma$ at the
   first knot to $\sigma$ at the last. Without splines, the same rule applies
@@ -126,7 +129,7 @@ $$
 If $M=1$, the first factor is 1. If $I=1$, the second factor is 1.
 With multiple steps, `horizon_annealing` must be below 1 so the first
 command can change. With multiple iterations, `iteration_annealing` must
-be below 1 so the last iteration can still explore different commands.
+be below 1 to preserve exploration in the last iteration.
 
 For example, these settings under `[controller]` give 5% of `std_dev` at the
 first knot and 100% at the last.
@@ -143,13 +146,14 @@ by 1, 0.75 and 0.5 in successive iterations. Inspect the multipliers with
 
 ## Cross-entropy method
 
-For $N$ samples, CEM requires at least one elite and at most $N-1$. The solver
-selects the `num_elites` trajectories with the lowest costs at each iteration.
-It uses their mean control sequence and the variance of each input to
-sample the next set of trajectories. If only one elite has a finite cost,
-CEM uses its plan and keeps the previous standard deviation. At the next
-control update, the standard deviation returns to `std_dev`.
-Leave feedback, pairing and annealing disabled. CEM ignores temperature.
+At each iteration, CEM selects the `num_elites` trajectories with the
+lowest finite costs. For $N$ samples, choose between 1 and $N-1$ elites.
+The solver uses their mean control sequence and the standard deviation
+of each input at each knot to sample the next set of trajectories.
+
+With one valid elite, CEM uses its control sequence and retains the
+current standard deviation. Each control update starts with `std_dev`.
+Leave feedback, pairing and annealing disabled. CEM ignores `temperature`.
 
 ```toml
 [controller]
@@ -170,7 +174,8 @@ unbounded.
 
 Call `controller.solve(state, reference)` with a state vector and a constant
 target vector or $H+1$ rows of targets, including the terminal row.
-The controller converts these inputs to float32.
+The controller converts both inputs to `float32`. In the table, `nu` is
+the number of control inputs and `nx` is the number of state variables.
 
 | Output | Shape | Meaning |
 | --- | --- | --- |
@@ -178,8 +183,8 @@ The controller converts these inputs to float32.
 | `solution.gains` | `(nu, nx)` or `None` | Feedback gain for the first command. |
 | `solution.costs` | `(num_samples,)` | Trajectory costs from the last iteration. |
 
-By default, the controller drops the first command and repeats the last
-one to initialize the next solve. For example, `[u0, u1, u2]` becomes
+By default, the controller **warm starts** the next solve by dropping the
+first command and repeating the last one. For example, `[u0, u1, u2]` becomes
 `[u1, u2, u2]`. Use `shift_guess=False` to keep the full sequence.
 `controller.reset()` restores the seed and initial guess.
 `controller.reset(guess)` accepts one command or a full plan.
@@ -193,11 +198,11 @@ wait for the computation to finish before stopping the timer.
 
 ## Solver diagnostics
 
-Call `controller.diagnostics(solution)` to inspect the last iteration of
-a solve. The controller computes these statistics only when requested.
+Use `controller.diagnostics(solution)` to inspect the final iteration.
+The controller computes these statistics on request. Add these lines to
+the [tracking example](../README.md#solve-a-tracking-problem) to print them.
 
 ```python
-solution = controller.solve(state, reference)
 stats = controller.diagnostics(solution)
 print(stats.valid_samples, stats.best_cost)
 print(stats.effective_sample_size, stats.max_weight)
