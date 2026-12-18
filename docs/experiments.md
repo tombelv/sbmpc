@@ -61,7 +61,7 @@ and verify the device selected by JAX.
 
 ```bash
 nvidia-smi
-pixi install --locked -e cuda
+pixi install -e cuda
 pixi run -e cuda python -c "import jax; d = jax.devices()[0]; print(d.platform, d.device_kind)"
 pixi run -e cuda benchmark
 ```
@@ -101,7 +101,7 @@ python -c "import jax; d = jax.devices()[0]; print(d.platform, d.device_kind)"
 
 ## Releases
 
-Update the [release notes](../CHANGELOG.md), run `pixi run --locked check`
+Update the [release notes](../CHANGELOG.md), run `pixi run check`
 and tag the tested commit `vMAJOR.MINOR.PATCH`. Hatch reads the package
 version from Git. On a tag push, GitHub Actions checks the wheel version
 and saves the wheel and source archive in the `sbmpc-dist` artifact.

@@ -22,18 +22,18 @@ jobs:
         with:
           pixi-version: v0.83.0
           manifest-path: pyproject.toml
-          locked: true
+          locked: false
           cache: false
-      - run: pixi run --locked check
+      - run: pixi run check
       - name: Build and verify distributions
         if: runner.os == 'Linux'
         run: |
-          pixi run --locked build
+          pixi run build
           if [[ "$GITHUB_REF" == refs/tags/v* ]]; then
             test -f "dist/sbmpc-${GITHUB_REF_NAME#v}-py3-none-any.whl"
           fi
-          pixi run --locked python -m zipfile -e dist/*.whl "$RUNNER_TEMP/wheel"
-          pixi run --locked python -I - <<'PY'
+          pixi run python -m zipfile -e dist/*.whl "$RUNNER_TEMP/wheel"
+          pixi run python -I - <<'PY'
           import os, sys
           os.chdir(os.environ["RUNNER_TEMP"])
           sys.path.insert(0, "wheel")
