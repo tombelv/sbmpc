@@ -31,6 +31,12 @@ The benchmark prints the JAX device on the first line. If you see a CPU,
 check that you included `-e cuda` in the run command as well as the
 install command. See [CUDA setup](docs/experiments.md#cuda-setup-and-troubleshooting).
 
+### MuJoCo Warp
+
+For `sbmpc.WarpRollout`, use `pixi install -e warp` on CPU or
+`pixi install -e warp-cuda` on Linux x86-64 with CUDA. Use the same
+environment with `pixi run`. Both include the differentiable MuJoCo Warp fork.
+
 ## Feedback-MPPI example
 
 For a single integrator, we command velocity every 50 ms. The target

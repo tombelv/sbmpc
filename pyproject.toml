@@ -76,6 +76,23 @@ cuda-nvcc = "*"
 jaxlib = "*"
 jax = { version = ">=0.8.0", extras = ["cuda12"] }
 
+[tool.pixi.feature.warp.pypi-dependencies]
+mujoco-warp = { git = "https://github.com/tombelv/mujoco_warp.git", branch = "differentiability" }
+warp-lang = { version = "==1.20.1", index = "https://pypi.nvidia.com/" }
+
+[tool.pixi.feature.warp.target.osx-arm64.pypi-dependencies]
+mujoco-core = { url = "https://files.pythonhosted.org/packages/74/27/5e09058d58ac6f796b75d8d145f6f5d5630155ba645421674f38f1df9d3a/mujoco_core-4.2.0-cp312-cp312-macosx_11_0_arm64.whl#sha256=cf0caa39b96aba0fc6b4a0264aecc93153b74f870c915fdafcdc8b81e0b3f914" }
+
+[tool.pixi.feature.warp.target.linux-64.pypi-dependencies]
+mujoco-core = { url = "https://files.pythonhosted.org/packages/e8/43/fb3ad13aff92a8915534c9e364eb9847a89a172ea64e8ac243aa03932f09/mujoco_core-4.2.0-cp312-cp312-manylinux_2_27_x86_64.manylinux_2_28_x86_64.whl#sha256=01a061366563c2222101f8a8cb72d8b6d121fcf050119eec2358b695f8cd1841" }
+
 [tool.pixi.environments]
 default = { solve-group = "default" }
 cuda = ["cuda"]
+warp = ["warp"]
+warp-cuda = ["warp", "cuda"]
+
+[tool.ty.analysis]
+# MuJoCo extension symbols and Warp kernel indexing are resolved at runtime.
+replace-imports-with-any = ["mujoco", "warp"]
+allowed-unresolved-imports = ["mujoco_warp"]

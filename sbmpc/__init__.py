@@ -4,6 +4,7 @@ from .objective import BaseObjective, QuadraticCost, QuadraticObjective
 from .rollout import DiscreteModel, JaxRollout, Rollout
 from .sampler import horizon_annealing, iteration_annealing
 from .solvers import SolverDiagnostics
+from .warp_rollout import WarpRollout
 
 __all__ = [
     "BaseObjective",
@@ -17,6 +18,7 @@ __all__ = [
     "Solution",
     "SolverDiagnostics",
     "SolverState",
+    "WarpRollout",
     "horizon_annealing",
     "iteration_annealing",
 ]
